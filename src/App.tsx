@@ -4,6 +4,8 @@ import {
   ArrowUpFromLine,
   BarChart3,
   Boxes,
+  Copy,
+  Crosshair,
   ExternalLink,
   LogIn,
   LogOut,
@@ -34,6 +36,7 @@ import {
   fetchItems,
   fetchItemDetails,
   fetchItemStatistics,
+  fetchRecentOrders,
   fetchMyOrders,
   createMarketOrder,
   deleteMarketOrder,
@@ -77,6 +80,20 @@ type DraftForm = {
   subtype: string;
 };
 
+type HuntDeal = {
+  key: string;
+  item: MarketItem;
+  seller: string;
+  buyPrice: number;
+  resellPrice: number;
+  profit: number;
+  roi: number;
+  quantity: number;
+  rank?: number;
+  subtype?: string;
+  kind: "Instant buyer" | "Undercut gap";
+};
+
 const STATUS_ORDER = ["draft", "posted", "filled", "cancelled"] as const;
 
 const sampleItems: MarketItem[] = [
@@ -116,6 +133,10 @@ export function App() {
     subtype: ""
   });
   const [itemDetails, setItemDetails] = useState<MarketItemDetails | null>(null);
+  const [huntOpen, setHuntOpen] = useState(false);
+  const [hunting, setHunting] = useState(false);
+  const [huntDeals, setHuntDeals] = useState<HuntDeal[]>([]);
+  const [huntMessage, setHuntMessage] = useState("");
 
   useEffect(() => {
     let ignore = false;
@@ -484,6 +505,108 @@ export function App() {
     });
   }
 
+  async function runHunt() {
+    if (hunting) return;
+    setHuntOpen(true);
+    setHunting(true);
+    setHuntMessage("Scanning recent online orders...");
+
+    try {
+      const recentOrders = await fetchRecentOrders();
+      const itemById = new Map(items.map((item) => [item.id, item]));
+      const grouped = new Map<string, MarketOrder[]>();
+
+      for (const order of recentOrders) {
+        if (!order.itemId || !order.visible || order.price <= 0 || !isLiveStatus(order.user.status)) continue;
+        const key = [order.itemId, order.rank ?? "base", order.subtype ?? "default"].join(":");
+        grouped.set(key, [...(grouped.get(key) ?? []), order]);
+      }
+
+      const deals: HuntDeal[] = [];
+      for (const [key, group] of grouped) {
+        const item = itemById.get(group[0]?.itemId ?? "");
+        if (!item) continue;
+
+        const sells = group.filter((order) => order.type === "sell").sort((a, b) => a.price - b.price);
+        const buys = group.filter((order) => order.type === "buy").sort((a, b) => b.price - a.price);
+        const cheapest = sells[0];
+        if (!cheapest) continue;
+
+        const bestBuyer = buys.find((order) => order.user.name !== cheapest.user.name);
+        const nextSeller = sells.find((order, index) => index > 0 && order.user.name !== cheapest.user.name);
+        let resellPrice = 0;
+        let kind: HuntDeal["kind"] | null = null;
+
+        if (bestBuyer && bestBuyer.price > cheapest.price) {
+          resellPrice = bestBuyer.price;
+          kind = "Instant buyer";
+        } else if (nextSeller && nextSeller.price - cheapest.price >= 4) {
+          resellPrice = nextSeller.price - 1;
+          kind = "Undercut gap";
+        }
+
+        if (!kind) continue;
+        const profit = resellPrice - cheapest.price;
+        const roi = profit / cheapest.price;
+        if (profit < 3 || roi < 0.15) continue;
+
+        deals.push({
+          key,
+          item,
+          seller: cheapest.user.name,
+          buyPrice: cheapest.price,
+          resellPrice,
+          profit,
+          roi,
+          quantity: Math.max(1, Math.min(cheapest.quantity, bestBuyer?.quantity ?? cheapest.quantity)),
+          rank: cheapest.rank,
+          subtype: cheapest.subtype,
+          kind
+        });
+      }
+
+      const ranked = deals
+        .sort((a, b) => {
+          const kindDifference = Number(b.kind === "Instant buyer") - Number(a.kind === "Instant buyer");
+          return kindDifference || b.profit - a.profit || b.roi - a.roi;
+        })
+        .slice(0, 20);
+      setHuntDeals(ranked);
+      setHuntMessage(ranked.length
+        ? `${ranked.length} deals found from ${recentOrders.length} recent online orders.`
+        : `No deals currently meet the 3p profit and 15% ROI minimum.`);
+    } catch (reason) {
+      setHuntDeals([]);
+      setHuntMessage(reason instanceof Error ? reason.message : "The market hunt could not be completed.");
+    } finally {
+      setHunting(false);
+    }
+  }
+
+  async function copyHuntWhisper(deal: HuntDeal) {
+    const variant = [deal.rank === undefined ? "" : ` (Rank ${deal.rank})`, deal.subtype ? ` (${deal.subtype})` : ""].join("");
+    const whisper = `/w ${deal.seller} Hi! I want to buy: "${deal.item.itemName}${variant}" for ${deal.buyPrice} platinum. (warframe.market)`;
+    try {
+      await navigator.clipboard.writeText(whisper);
+      setHuntMessage(`Whisper copied for ${deal.seller}. Paste it in Warframe chat.`);
+    } catch {
+      setHuntMessage(whisper);
+    }
+  }
+
+  function openHuntItem(deal: HuntDeal) {
+    setSelected(deal.item);
+    setDraftForm((current) => ({
+      ...current,
+      side: "sell",
+      price: deal.resellPrice,
+      quantity: deal.quantity,
+      rank: deal.rank ?? 0,
+      subtype: deal.subtype ?? ""
+    }));
+    setHuntMessage(`${deal.item.itemName} loaded with a ${deal.resellPrice}p resale draft.`);
+  }
+
   const selectedUrl = selected ? marketItemUrl(selected.urlName) : "";
 
   return (
@@ -544,6 +667,10 @@ export function App() {
             <h2>{selected?.itemName ?? "Select an item"}</h2>
           </div>
           <div className="top-actions">
+            <button className="hunt-button" onClick={runHunt} disabled={hunting}>
+              <Crosshair size={17} className={hunting ? "spin" : ""} />
+              {hunting ? "Hunting..." : "Hunt"}
+            </button>
             <button className="icon-button" onClick={() => refreshSelected()} title="Refresh market data">
               <RefreshCw size={18} className={loadingMarket ? "spin" : ""} />
             </button>
@@ -609,6 +736,66 @@ export function App() {
             </>
           )}
         </section>
+
+        {huntOpen && (
+          <section className="hunt-panel">
+            <div className="hunt-heading">
+              <div>
+                <p className="eyebrow">Live deal finder</p>
+                <h3>Hunt results</h3>
+              </div>
+              <div className="hunt-actions">
+                <span>{huntMessage}</span>
+                <button className="text-button compact" onClick={runHunt} disabled={hunting}>
+                  <RefreshCw size={15} className={hunting ? "spin" : ""} />
+                  Scan again
+                </button>
+                <button className="ghost-button" onClick={() => setHuntOpen(false)}>Close</button>
+              </div>
+            </div>
+
+            {huntDeals.length ? (
+              <div className="hunt-table-wrap">
+                <table className="hunt-table">
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>Seller</th>
+                      <th>Buy</th>
+                      <th>Resell</th>
+                      <th>Profit</th>
+                      <th>Signal</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {huntDeals.map((deal) => (
+                      <tr key={deal.key}>
+                        <td>
+                          <strong>{deal.item.itemName}</strong>
+                          {(deal.rank !== undefined || deal.subtype) && <span>{deal.rank !== undefined ? `Rank ${deal.rank}` : ""}{deal.rank !== undefined && deal.subtype ? " / " : ""}{deal.subtype}</span>}
+                        </td>
+                        <td>{deal.seller}</td>
+                        <td>{deal.buyPrice}p</td>
+                        <td>{deal.resellPrice}p</td>
+                        <td className="hunt-profit">+{deal.profit}p <span>{Math.round(deal.roi * 100)}%</span></td>
+                        <td><span className={`hunt-kind ${deal.kind === "Instant buyer" ? "instant" : ""}`}>{deal.kind}</span></td>
+                        <td>
+                          <div className="hunt-row-actions">
+                            <button className="icon-button" onClick={() => copyHuntWhisper(deal)} title="Copy seller whisper"><Copy size={15} /></button>
+                            <button className="text-button compact" onClick={() => openHuntItem(deal)}>Load item</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="hunt-empty">{hunting ? "Searching recent listings..." : huntMessage}</div>
+            )}
+          </section>
+        )}
 
         <section className="metric-grid">
           <Metric label="Lowest seller" value={formatPlat(signal.bestSell)} tone="green" />

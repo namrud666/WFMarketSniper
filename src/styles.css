@@ -430,6 +430,30 @@ label,
   text-decoration: none;
 }
 
+.hunt-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #9c7532;
+  border-radius: 8px;
+  background: #6f4f18;
+  color: #fff3cb;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hunt-button:hover {
+  background: #825e1d;
+}
+
+.hunt-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
 .primary-button {
   border-color: #3a725e;
   background: #28775f;
@@ -496,6 +520,106 @@ label,
   padding: 10px 14px;
   border-bottom: 1px solid #2b302e;
   background: #121614;
+}
+
+.hunt-panel {
+  margin-top: 14px;
+  border-top: 1px solid #5e4a27;
+  border-bottom: 1px solid #5e4a27;
+  background: #17160f;
+}
+
+.hunt-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px;
+}
+
+.hunt-actions,
+.hunt-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hunt-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.hunt-actions > span {
+  color: #b5aa8f;
+  font-size: 12px;
+}
+
+.hunt-table-wrap {
+  overflow-x: auto;
+  border-top: 1px solid #373326;
+}
+
+.hunt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.hunt-table th,
+.hunt-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #2d2b22;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.hunt-table th {
+  color: #8f8a79;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.hunt-table td:first-child {
+  min-width: 190px;
+}
+
+.hunt-table td:first-child span,
+.hunt-profit span {
+  display: block;
+  margin-top: 2px;
+  color: #8f8a79;
+  font-size: 11px;
+}
+
+.hunt-profit {
+  color: #43c59e;
+  font-weight: 800;
+}
+
+.hunt-kind {
+  display: inline-flex;
+  padding: 4px 7px;
+  border: 1px solid #67532f;
+  color: #e9c87b;
+  font-size: 11px;
+}
+
+.hunt-kind.instant {
+  border-color: #38705d;
+  color: #76d8b7;
+}
+
+.hunt-row-actions .icon-button {
+  width: 34px;
+  height: 34px;
+}
+
+.hunt-empty {
+  min-height: 74px;
+  padding: 24px;
+  border-top: 1px solid #373326;
+  color: #a59e8a;
+  text-align: center;
 }
 
 .account-login,
@@ -930,6 +1054,15 @@ select:focus {
 
   .draft-row {
     grid-template-columns: 1fr 1fr;
+  }
+
+  .hunt-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .hunt-actions {
+    justify-content: flex-start;
   }
 }
 

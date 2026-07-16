@@ -9,6 +9,7 @@ export type MarketItem = {
 
 export type MarketOrder = {
   id: string;
+  itemId?: string;
   type: "buy" | "sell";
   price: number;
   quantity: number;
@@ -16,6 +17,7 @@ export type MarketOrder = {
   region: string;
   platform: string;
   rank?: number;
+  subtype?: string;
   lastUpdate?: string;
   user: {
     name: string;
@@ -104,6 +106,13 @@ export async function fetchItemOrders(urlName: string): Promise<MarketOrder[]> {
 
   const data = await response.json();
   return (data.data ?? data.payload?.orders ?? []).map(normalizeOrder);
+}
+
+export async function fetchRecentOrders(): Promise<MarketOrder[]> {
+  const response = await fetch(`${API_BASE}/orders/recent`, { headers: marketHeaders() });
+  if (!response.ok) throw new Error(`Warframe Market recent orders request failed (${response.status})`);
+  const data = await response.json();
+  return (data.data ?? []).map(normalizeOrder);
 }
 
 export async function fetchTopSellPrice(urlName: string, rank?: number): Promise<number> {
@@ -282,13 +291,17 @@ async function marketError(response: Response, fallback: string): Promise<string
 function normalizeOrder(order: Record<string, any>): MarketOrder {
   return {
     id: String(order.id ?? crypto.randomUUID()),
+    itemId: order.itemId ? String(order.itemId) : undefined,
     type: (order.type ?? order.order_type) === "buy" ? "buy" : "sell",
     price: Number(order.platinum ?? 0),
     quantity: Number(order.quantity ?? 1),
     visible: Boolean(order.visible ?? true),
     region: String(order.region ?? "en"),
     platform: String(order.platform ?? order.user?.platform ?? "pc"),
-    rank: order.mod_rank === undefined ? undefined : Number(order.mod_rank),
+    rank: order.rank === undefined && order.mod_rank === undefined
+      ? undefined
+      : Number(order.rank ?? order.mod_rank),
+    subtype: order.subtype ? String(order.subtype) : undefined,
     lastUpdate: order.updatedAt ?? order.last_update ? String(order.updatedAt ?? order.last_update) : undefined,
     user: {
       name: String(order.user?.ingameName ?? order.user?.ingame_name ?? order.user?.name ?? "Unknown"),
