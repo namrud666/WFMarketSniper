@@ -31,6 +31,7 @@ type EquippedFilter = "all" | "equipped" | "unequipped";
 type InventoryCategory = "mods" | "arcanes" | "parts" | "sets" | "other";
 type CategoryFilter = "all" | Exclude<InventoryCategory, "other">;
 type SetFilter = "all" | "complete" | "incomplete";
+type ArcaneRankFilter = "all" | "0" | "1" | "2" | "3" | "4" | "5";
 
 type InventoryViewProps = {
   items: MarketItem[];
@@ -49,6 +50,7 @@ export function InventoryView({ items, authToken, onPosted }: InventoryViewProps
   const [equippedFilter, setEquippedFilter] = useState<EquippedFilter>("unequipped");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [setFilter, setSetFilter] = useState<SetFilter>("all");
+  const [arcaneRankFilter, setArcaneRankFilter] = useState<ArcaneRankFilter>("all");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [posting, setPosting] = useState(false);
@@ -68,9 +70,10 @@ export function InventoryView({ items, authToken, onPosted }: InventoryViewProps
       if (equippedFilter !== "all" && (equippedFilter === "equipped") !== row.equipped) return false;
       if (categoryFilter !== "all" && row.category !== categoryFilter) return false;
       if (row.category === "sets" && setFilter !== "all" && (setFilter === "complete") !== row.setComplete) return false;
+      if (row.category === "arcanes" && arcaneRankFilter !== "all" && String(row.rank ?? 0) !== arcaneRankFilter) return false;
       return !normalized || row.item.itemName.toLowerCase().includes(normalized);
     });
-  }, [rows, query, minimumPrice, equippedFilter, categoryFilter, setFilter]);
+  }, [rows, query, minimumPrice, equippedFilter, categoryFilter, setFilter, arcaneRankFilter]);
 
   const selectedRows = rows.filter((row) => row.selected && row.setComplete !== false && (row.marketPrice ?? 0) >= minimumPrice);
   const selectedCount = selectedRows.length;
@@ -272,6 +275,10 @@ export function InventoryView({ items, authToken, onPosted }: InventoryViewProps
           <option value="complete">Complete sets</option>
           <option value="incomplete">Incomplete sets</option>
         </select>
+        <select className="category-filter" value={arcaneRankFilter} onChange={(event) => setArcaneRankFilter(event.target.value as ArcaneRankFilter)} disabled={categoryFilter !== "arcanes"}>
+          <option value="all">All ranks</option>
+          {[0, 1, 2, 3, 4, 5].map((rank) => <option key={rank} value={rank}>Rank {rank}</option>)}
+        </select>
         <label className="minimum-price">Min <input type="number" min="5" value={minimumPrice} onChange={(event) => setMinimumPrice(Math.max(5, Number(event.target.value)))} /> p</label>
         <button className="ghost-button" onClick={toggleAll}>Select visible</button>
       </div>
@@ -288,7 +295,7 @@ export function InventoryView({ items, authToken, onPosted }: InventoryViewProps
                 <td><input type="checkbox" checked={row.selected} disabled={row.setComplete === false} onChange={(event) => updateRow(row.key, { selected: event.target.checked })} /></td>
                 <td>
                   <strong>{row.item.itemName}</strong>
-                  {row.rank !== undefined && <span>Rank {row.rank}</span>}
+                  {row.category === "arcanes" ? <span>Arcane Rank {row.rank ?? 0}</span> : row.rank !== undefined && <span>Rank {row.rank}</span>}
                   {row.category === "sets" && <span>{row.setComplete ? `Complete set x${row.owned}` : `Incomplete: ${row.ownedParts}/${row.totalParts} parts`}</span>}
                 </td>
                 <td><span className={`equip-pill ${row.equipped ? "equipped" : ""}`}>{row.equipped ? "Equipped" : "Free"}</span></td>
@@ -315,7 +322,7 @@ function itemCategory(item: MarketItem): InventoryCategory {
   const tags = item.tags ?? [];
   if (tags.includes("set")) return "sets";
   if (tags.includes("mod")) return "mods";
-  if (tags.includes("arcane")) return "arcanes";
+  if (tags.some((tag) => tag === "arcane" || tag === "arcane_enhancement")) return "arcanes";
   if (tags.some((tag) => ["component", "blueprint", "prime", "weapon", "warframe", "archwing", "sentinel"].includes(tag))) return "parts";
   return "other";
 }
