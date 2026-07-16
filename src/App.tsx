@@ -94,7 +94,18 @@ type HuntDeal = {
   kind: "Instant buyer" | "Undercut gap";
 };
 
+type HuntSeed = {
+  key: string;
+  item: MarketItem;
+  rank?: number;
+  subtype?: string;
+  score: number;
+};
+
 const STATUS_ORDER = ["draft", "posted", "filled", "cancelled"] as const;
+const HUNT_MIN_PROFIT = 15;
+const HUNT_MIN_ROI = 0.15;
+const HUNT_DEEP_SCAN_LIMIT = 20;
 
 const sampleItems: MarketItem[] = [
   { id: "sample-1", itemName: "Wisp Prime Set", urlName: "wisp_prime_set" },
@@ -522,59 +533,60 @@ export function App() {
         grouped.set(key, [...(grouped.get(key) ?? []), order]);
       }
 
-      const deals: HuntDeal[] = [];
+      const candidates: HuntSeed[] = [];
       for (const [key, group] of grouped) {
         const item = itemById.get(group[0]?.itemId ?? "");
         if (!item) continue;
-
         const sells = group.filter((order) => order.type === "sell").sort((a, b) => a.price - b.price);
         const buys = group.filter((order) => order.type === "buy").sort((a, b) => b.price - a.price);
         const cheapest = sells[0];
         if (!cheapest) continue;
-
         const bestBuyer = buys.find((order) => order.user.name !== cheapest.user.name);
         const nextSeller = sells.find((order, index) => index > 0 && order.user.name !== cheapest.user.name);
-        let resellPrice = 0;
-        let kind: HuntDeal["kind"] | null = null;
-
-        if (bestBuyer && bestBuyer.price > cheapest.price) {
-          resellPrice = bestBuyer.price;
-          kind = "Instant buyer";
-        } else if (nextSeller && nextSeller.price - cheapest.price >= 4) {
-          resellPrice = nextSeller.price - 1;
-          kind = "Undercut gap";
-        }
-
-        if (!kind) continue;
-        const profit = resellPrice - cheapest.price;
-        const roi = profit / cheapest.price;
-        if (profit < 3 || roi < 0.15) continue;
-
-        deals.push({
+        const observedTarget = Math.max(bestBuyer?.price ?? 0, nextSeller ? nextSeller.price - 1 : 0);
+        const observedProfit = Math.max(0, observedTarget - cheapest.price);
+        candidates.push({
           key,
           item,
-          seller: cheapest.user.name,
-          buyPrice: cheapest.price,
-          resellPrice,
-          profit,
-          roi,
-          quantity: Math.max(1, Math.min(cheapest.quantity, bestBuyer?.quantity ?? cheapest.quantity)),
           rank: cheapest.rank,
           subtype: cheapest.subtype,
-          kind
+          score: observedProfit * 1000 + cheapest.price
         });
       }
 
-      const ranked = deals
-        .sort((a, b) => {
-          const kindDifference = Number(b.kind === "Instant buyer") - Number(a.kind === "Instant buyer");
-          return kindDifference || b.profit - a.profit || b.roi - a.roi;
-        })
+      const promising = candidates.sort((a, b) => b.score - a.score).slice(0, HUNT_DEEP_SCAN_LIMIT);
+      const verified: HuntDeal[] = [];
+      const orderBookCache = new Map<string, MarketOrder[]>();
+
+      for (let index = 0; index < promising.length; index += 1) {
+        const candidate = promising[index];
+        setHuntMessage(`Deep scanning live order books: ${index + 1}/${promising.length}...`);
+        try {
+          let fullBook = orderBookCache.get(candidate.item.urlName);
+          if (!fullBook) {
+            fullBook = await fetchItemOrders(candidate.item.urlName);
+            orderBookCache.set(candidate.item.urlName, fullBook);
+            if (index < promising.length - 1) await pause(400);
+          }
+          const deal = findHuntDeal(
+            candidate.item,
+            candidate.key,
+            fullBook,
+            candidate.rank,
+            candidate.subtype
+          );
+          if (deal) verified.push(deal);
+        } catch {
+          // A single stale or unavailable item should not stop the full hunt.
+        }
+      }
+
+      const ranked = rankHuntDeals(verified)
         .slice(0, 20);
       setHuntDeals(ranked);
       setHuntMessage(ranked.length
-        ? `${ranked.length} deals found from ${recentOrders.length} recent online orders.`
-        : `No deals currently meet the 3p profit and 15% ROI minimum.`);
+        ? `${ranked.length} verified deals found after scanning ${promising.length} full order books.`
+        : `No verified deals currently exceed 15p profit with at least 15% ROI.`);
     } catch (reason) {
       setHuntDeals([]);
       setHuntMessage(reason instanceof Error ? reason.message : "The market hunt could not be completed.");
@@ -1166,6 +1178,65 @@ function priceBuckets(orders: MarketOrder[]) {
     buckets.set(order.price, (buckets.get(order.price) ?? 0) + order.quantity);
   }
   return Array.from(buckets.entries()).map(([price, quantity]) => ({ price, quantity }));
+}
+
+function findHuntDeal(
+  item: MarketItem,
+  key: string,
+  orders: MarketOrder[],
+  rank?: number,
+  subtype?: string
+): HuntDeal | null {
+  const variantOrders = orders.filter((order) =>
+    order.visible &&
+    order.price > 0 &&
+    isLiveStatus(order.user.status) &&
+    order.rank === rank &&
+    order.subtype === subtype
+  );
+  const sells = variantOrders.filter((order) => order.type === "sell").sort((a, b) => a.price - b.price);
+  const buys = variantOrders.filter((order) => order.type === "buy").sort((a, b) => b.price - a.price);
+  const cheapest = sells[0];
+  if (!cheapest) return null;
+
+  const bestBuyer = buys.find((order) => order.user.name !== cheapest.user.name);
+  const nextSeller = sells.find((order, index) => index > 0 && order.user.name !== cheapest.user.name);
+  let resellPrice = 0;
+  let kind: HuntDeal["kind"] | null = null;
+
+  if (bestBuyer && bestBuyer.price > cheapest.price) {
+    resellPrice = bestBuyer.price;
+    kind = "Instant buyer";
+  } else if (nextSeller && nextSeller.price - cheapest.price > HUNT_MIN_PROFIT) {
+    resellPrice = nextSeller.price - 1;
+    kind = "Undercut gap";
+  }
+
+  if (!kind) return null;
+  const profit = resellPrice - cheapest.price;
+  const roi = profit / cheapest.price;
+  if (profit <= HUNT_MIN_PROFIT || roi < HUNT_MIN_ROI) return null;
+
+  return {
+    key,
+    item,
+    seller: cheapest.user.name,
+    buyPrice: cheapest.price,
+    resellPrice,
+    profit,
+    roi,
+    quantity: Math.max(1, Math.min(cheapest.quantity, bestBuyer?.quantity ?? cheapest.quantity)),
+    rank: cheapest.rank,
+    subtype: cheapest.subtype,
+    kind
+  };
+}
+
+function rankHuntDeals(deals: HuntDeal[]) {
+  return deals.sort((a, b) => {
+    const kindDifference = Number(b.kind === "Instant buyer") - Number(a.kind === "Instant buyer");
+    return b.profit - a.profit || kindDifference || b.roi - a.roi;
+  });
 }
 
 function pause(milliseconds: number) {
