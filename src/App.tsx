@@ -97,17 +97,15 @@ type HuntDeal = {
 };
 
 type HuntSeed = {
-  key: string;
   item: MarketItem;
-  rank?: number;
-  subtype?: string;
   score: number;
 };
 
 const STATUS_ORDER = ["draft", "posted", "filled", "cancelled"] as const;
 const HUNT_MIN_PROFIT = 15;
 const HUNT_MIN_ROI = 0.15;
-const HUNT_DEEP_SCAN_LIMIT = 20;
+const HUNT_DEEP_SCAN_LIMIT = 200;
+const HUNT_RESULT_LIMIT = 100;
 
 const sampleItems: MarketItem[] = [
   { id: "sample-1", itemName: "Wisp Prime Set", urlName: "wisp_prime_set" },
@@ -116,7 +114,7 @@ const sampleItems: MarketItem[] = [
 ];
 
 export function App() {
-  const [activeView, setActiveView] = useState<"market" | "inventory">("market");
+  const [activeView, setActiveView] = useState<"market" | "hunt" | "inventory">("market");
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selected, setSelected] = useState<MarketItem | null>(null);
   const [query, setQuery] = useState("");
@@ -147,7 +145,6 @@ export function App() {
   });
   const [itemDetails, setItemDetails] = useState<MarketItemDetails | null>(null);
   const [marketRank, setMarketRank] = useState(0);
-  const [huntOpen, setHuntOpen] = useState(false);
   const [hunting, setHunting] = useState(false);
   const [huntDeals, setHuntDeals] = useState<HuntDeal[]>([]);
   const [huntMessage, setHuntMessage] = useState("");
@@ -537,8 +534,8 @@ export function App() {
 
   async function runHunt() {
     if (hunting) return;
-    setHuntOpen(true);
     setHunting(true);
+    setHuntDeals([]);
     setHuntMessage("Scanning recent online orders...");
 
     try {
@@ -552,8 +549,8 @@ export function App() {
         grouped.set(key, [...(grouped.get(key) ?? []), order]);
       }
 
-      const candidates: HuntSeed[] = [];
-      for (const [key, group] of grouped) {
+      const candidateByItem = new Map<string, HuntSeed>();
+      for (const group of grouped.values()) {
         const item = itemById.get(group[0]?.itemId ?? "");
         if (!item) continue;
         const sells = group.filter((order) => order.type === "sell").sort((a, b) => a.price - b.price);
@@ -564,47 +561,49 @@ export function App() {
         const nextSeller = sells.find((order, index) => index > 0 && order.user.name !== cheapest.user.name);
         const observedTarget = Math.max(bestBuyer?.price ?? 0, nextSeller ? nextSeller.price - 1 : 0);
         const observedProfit = Math.max(0, observedTarget - cheapest.price);
-        candidates.push({
-          key,
-          item,
-          rank: cheapest.rank,
-          subtype: cheapest.subtype,
-          score: observedProfit * 1000 + cheapest.price
-        });
+        const score = observedProfit * 1000 + cheapest.price;
+        const current = candidateByItem.get(item.id);
+        if (!current || score > current.score) candidateByItem.set(item.id, { item, score });
       }
 
-      const promising = candidates.sort((a, b) => b.score - a.score).slice(0, HUNT_DEEP_SCAN_LIMIT);
+      const promising = Array.from(candidateByItem.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, HUNT_DEEP_SCAN_LIMIT);
       const verified: HuntDeal[] = [];
-      const orderBookCache = new Map<string, MarketOrder[]>();
 
       for (let index = 0; index < promising.length; index += 1) {
         const candidate = promising[index];
-        setHuntMessage(`Deep scanning live order books: ${index + 1}/${promising.length}...`);
+        setHuntMessage(`Deep scanning ${index + 1}/${promising.length} items - ${verified.length} deals verified...`);
         try {
-          let fullBook = orderBookCache.get(candidate.item.urlName);
-          if (!fullBook) {
-            fullBook = await fetchItemOrders(candidate.item.urlName);
-            orderBookCache.set(candidate.item.urlName, fullBook);
-            if (index < promising.length - 1) await pause(400);
+          const fullBook = await fetchItemOrders(candidate.item.urlName);
+          const variants = new Map<string, MarketOrder[]>();
+          for (const order of fullBook) {
+            const variantKey = [order.rank ?? "base", order.subtype ?? "default"].join(":");
+            variants.set(variantKey, [...(variants.get(variantKey) ?? []), order]);
           }
-          const deal = findHuntDeal(
-            candidate.item,
-            candidate.key,
-            fullBook,
-            candidate.rank,
-            candidate.subtype
-          );
-          if (deal) verified.push(deal);
+          for (const [variantKey, variantOrders] of variants) {
+            const example = variantOrders[0];
+            const deal = findHuntDeal(
+              candidate.item,
+              `${candidate.item.id}:${variantKey}`,
+              variantOrders,
+              example?.rank,
+              example?.subtype
+            );
+            if (deal) verified.push(deal);
+          }
+          setHuntDeals(rankHuntDeals(verified.slice()).slice(0, HUNT_RESULT_LIMIT));
+          if (index < promising.length - 1) await pause(400);
         } catch {
           // A single stale or unavailable item should not stop the full hunt.
         }
       }
 
       const ranked = rankHuntDeals(verified)
-        .slice(0, 20);
+        .slice(0, HUNT_RESULT_LIMIT);
       setHuntDeals(ranked);
       setHuntMessage(ranked.length
-        ? `${ranked.length} verified deals found after scanning ${promising.length} full order books.`
+        ? `${ranked.length} verified deals found after scanning ${promising.length} active-market items.`
         : `No verified deals currently exceed 15p profit with at least 15% ROI.`);
     } catch (reason) {
       setHuntDeals([]);
@@ -638,6 +637,12 @@ export function App() {
       subtype: deal.subtype ?? ""
     }));
     setHuntMessage(`${deal.item.itemName} loaded with a ${deal.resellPrice}p resale draft.`);
+    setActiveView("market");
+  }
+
+  function openHuntView() {
+    setActiveView("hunt");
+    if (!hunting && !huntDeals.length) void runHunt();
   }
 
   const selectedUrl = selected ? marketItemUrl(selected.urlName) : "";
@@ -658,6 +663,9 @@ export function App() {
         <div className="view-tabs">
           <button className={activeView === "market" ? "active" : ""} onClick={() => setActiveView("market")}>
             <BarChart3 size={16} /> Market
+          </button>
+          <button className={activeView === "hunt" ? "active" : ""} onClick={openHuntView}>
+            <Crosshair size={16} /> Hunt
           </button>
           <button className={activeView === "inventory" ? "active" : ""} onClick={() => setActiveView("inventory")}>
             <Boxes size={16} /> Inventory
@@ -695,6 +703,15 @@ export function App() {
       <section className="workspace">
         {activeView === "inventory" ? (
           <InventoryView items={items} authToken={authToken} onPosted={logInventorySale} />
+        ) : activeView === "hunt" ? (
+          <HuntView
+            deals={huntDeals}
+            message={huntMessage}
+            hunting={hunting}
+            onScan={runHunt}
+            onCopy={copyHuntWhisper}
+            onLoad={openHuntItem}
+          />
         ) : (
         <>
         <header className="topbar">
@@ -703,7 +720,7 @@ export function App() {
             <h2>{selected ? `${selected.itemName}${selectedIsArcane ? ` - Rank ${marketRank}` : ""}` : "Select an item"}</h2>
           </div>
           <div className="top-actions">
-            <button className="hunt-button" onClick={runHunt} disabled={hunting}>
+            <button className="hunt-button" onClick={openHuntView}>
               <Crosshair size={17} className={hunting ? "spin" : ""} />
               {hunting ? "Hunting..." : "Hunt"}
             </button>
@@ -784,66 +801,6 @@ export function App() {
               ))}
             </div>
             <strong>{liveSellers.length} sellers / {liveBuyers.length} buyers</strong>
-          </section>
-        )}
-
-        {huntOpen && (
-          <section className="hunt-panel">
-            <div className="hunt-heading">
-              <div>
-                <p className="eyebrow">Live deal finder</p>
-                <h3>Hunt results</h3>
-              </div>
-              <div className="hunt-actions">
-                <span>{huntMessage}</span>
-                <button className="text-button compact" onClick={runHunt} disabled={hunting}>
-                  <RefreshCw size={15} className={hunting ? "spin" : ""} />
-                  Scan again
-                </button>
-                <button className="ghost-button" onClick={() => setHuntOpen(false)}>Close</button>
-              </div>
-            </div>
-
-            {huntDeals.length ? (
-              <div className="hunt-table-wrap">
-                <table className="hunt-table">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Seller</th>
-                      <th>Buy</th>
-                      <th>Resell</th>
-                      <th>Profit</th>
-                      <th>Signal</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {huntDeals.map((deal) => (
-                      <tr key={deal.key}>
-                        <td>
-                          <strong>{deal.item.itemName}</strong>
-                          {(deal.rank !== undefined || deal.subtype) && <span>{deal.rank !== undefined ? `${isArcaneMarketItem(deal.item) ? "Arcane Rank" : "Rank"} ${deal.rank}` : ""}{deal.rank !== undefined && deal.subtype ? " / " : ""}{deal.subtype}</span>}
-                        </td>
-                        <td>{deal.seller}</td>
-                        <td>{deal.buyPrice}p</td>
-                        <td>{deal.resellPrice}p</td>
-                        <td className="hunt-profit">+{deal.profit}p <span>{Math.round(deal.roi * 100)}%</span></td>
-                        <td><span className={`hunt-kind ${deal.kind === "Instant buyer" ? "instant" : ""}`}>{deal.kind}</span></td>
-                        <td>
-                          <div className="hunt-row-actions">
-                            <button className="icon-button" onClick={() => copyHuntWhisper(deal)} title="Copy seller whisper"><Copy size={15} /></button>
-                            <button className="text-button compact" onClick={() => openHuntItem(deal)}>Load item</button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="hunt-empty">{hunting ? "Searching recent listings..." : huntMessage}</div>
-            )}
           </section>
         )}
 
@@ -1146,6 +1103,103 @@ export function App() {
         )}
       </section>
     </main>
+  );
+}
+
+function HuntView({
+  deals,
+  message,
+  hunting,
+  onScan,
+  onCopy,
+  onLoad
+}: {
+  deals: HuntDeal[];
+  message: string;
+  hunting: boolean;
+  onScan: () => void;
+  onCopy: (deal: HuntDeal) => void;
+  onLoad: (deal: HuntDeal) => void;
+}) {
+  const bestProfit = deals.reduce((best, deal) => Math.max(best, deal.profit), 0);
+  const instantDeals = deals.filter((deal) => deal.kind === "Instant buyer").length;
+
+  return (
+    <section className="hunt-view">
+      <header className="hunt-view-header">
+        <div>
+          <p className="eyebrow">Warframe.market deal scanner</p>
+          <h2>Hunt</h2>
+        </div>
+        <button className="hunt-button" onClick={onScan} disabled={hunting}>
+          <Crosshair size={17} className={hunting ? "spin" : ""} />
+          {hunting ? "Scanning..." : "Scan market"}
+        </button>
+      </header>
+
+      <div className="hunt-summary">
+        <Metric label="Verified deals" value={String(deals.length)} tone="green" />
+        <Metric label="Best unit profit" value={formatPlat(bestProfit)} tone="amber" />
+        <Metric label="Instant buyers" value={String(instantDeals)} tone="blue" />
+      </div>
+
+      <section className="hunt-panel standalone">
+        <div className="hunt-heading">
+          <div>
+            <p className="eyebrow">Profit above 15p</p>
+            <h3>Sniped items</h3>
+          </div>
+          <div className="hunt-actions">
+            <span>{message || "Ready to scan."}</span>
+            <button className="text-button compact" onClick={onScan} disabled={hunting}>
+              <RefreshCw size={15} className={hunting ? "spin" : ""} />
+              Scan again
+            </button>
+          </div>
+        </div>
+
+        {deals.length ? (
+          <div className="hunt-table-wrap">
+            <table className="hunt-table">
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Seller</th>
+                  <th>Buy</th>
+                  <th>Resell</th>
+                  <th>Profit</th>
+                  <th>Signal</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deals.map((deal) => (
+                  <tr key={deal.key}>
+                    <td>
+                      <strong>{deal.item.itemName}</strong>
+                      {(deal.rank !== undefined || deal.subtype) && <span>{deal.rank !== undefined ? `${isArcaneMarketItem(deal.item) ? "Arcane Rank" : "Rank"} ${deal.rank}` : ""}{deal.rank !== undefined && deal.subtype ? " / " : ""}{deal.subtype}</span>}
+                    </td>
+                    <td>{deal.seller}</td>
+                    <td>{deal.buyPrice}p</td>
+                    <td>{deal.resellPrice}p</td>
+                    <td className="hunt-profit">+{deal.profit}p <span>{Math.round(deal.roi * 100)}%</span></td>
+                    <td><span className={`hunt-kind ${deal.kind === "Instant buyer" ? "instant" : ""}`}>{deal.kind}</span></td>
+                    <td>
+                      <div className="hunt-row-actions">
+                        <button className="icon-button" onClick={() => onCopy(deal)} title="Copy seller whisper"><Copy size={15} /></button>
+                        <button className="text-button compact" onClick={() => onLoad(deal)}>Load item</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="hunt-empty">{hunting ? "Searching active listings..." : message || "No scan results yet."}</div>
+        )}
+      </section>
+    </section>
   );
 }
 

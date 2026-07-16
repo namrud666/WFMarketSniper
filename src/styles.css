@@ -81,7 +81,7 @@ a {
 
 .view-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 4px;
   border: 1px solid #29302d;
@@ -566,6 +566,32 @@ label,
   background: #17160f;
 }
 
+.hunt-view {
+  min-width: 0;
+  padding-bottom: 30px;
+}
+
+.hunt-view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 76px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #252b28;
+}
+
+.hunt-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.hunt-panel.standalone {
+  margin-top: 14px;
+}
+
 .hunt-heading {
   display: flex;
   align-items: center;
@@ -753,7 +779,8 @@ label,
   }
 
   .inventory-header,
-  .inventory-toolbar {
+  .inventory-toolbar,
+  .hunt-view-header {
     align-items: stretch;
     flex-direction: column;
   }
@@ -763,6 +790,10 @@ label,
   }
 
   .inventory-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .hunt-summary {
     grid-template-columns: 1fr;
   }
 }
