@@ -522,6 +522,43 @@ label,
   background: #121614;
 }
 
+.arcane-rank-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #2b302e;
+  background: #101513;
+}
+
+.arcane-rank-strip > span {
+  color: #8f9c96;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.arcane-rank-strip > strong {
+  margin-left: auto;
+  color: #9aa7a1;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.arcane-rank-filter {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(70px, 1fr));
+  flex: 1;
+  max-width: 620px;
+}
+
+.arcane-rank-filter button {
+  width: auto;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+
 .hunt-panel {
   margin-top: 14px;
   border-top: 1px solid #5e4a27;
@@ -699,6 +736,20 @@ label,
 
   .credential-note {
     white-space: normal;
+  }
+
+  .arcane-rank-strip {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .arcane-rank-filter {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    max-width: none;
+  }
+
+  .arcane-rank-strip > strong {
+    margin-left: 0;
   }
 
   .inventory-header,

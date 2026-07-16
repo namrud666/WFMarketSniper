@@ -36,7 +36,7 @@ type ArcaneRankFilter = "all" | "0" | "1" | "2" | "3" | "4" | "5";
 type InventoryViewProps = {
   items: MarketItem[];
   authToken: string;
-  onPosted: (item: MarketItem, quantity: number, price: number) => void;
+  onPosted: (item: MarketItem, quantity: number, price: number, rank?: number) => void;
 };
 
 const PRICE_CACHE_KEY = "wf-inventory-price-cache-v1";
@@ -215,7 +215,7 @@ export function InventoryView({ items, authToken, onPosted }: InventoryViewProps
         });
         await delay(400);
         updateRow(target.key, { selected: false, status: "Posted" });
-        onPosted(target.item, target.sellQuantity, target.price);
+        onPosted(target.item, target.sellQuantity, target.price, target.rank);
         posted += 1;
       } catch (reason) {
         updateRow(target.key, { status: reason instanceof Error ? reason.message : "Failed" });

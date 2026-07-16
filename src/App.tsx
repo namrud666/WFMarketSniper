@@ -56,6 +56,7 @@ type SnipeRule = {
   maxBuy: number;
   targetSell: number;
   quantity: number;
+  rank?: number;
   createdAt: string;
 };
 
@@ -66,6 +67,7 @@ type TradeLog = {
   urlName: string;
   price: number;
   quantity: number;
+  rank?: number;
   status: "draft" | "posted" | "filled" | "cancelled";
   createdAt: string;
 };
@@ -144,6 +146,7 @@ export function App() {
     subtype: ""
   });
   const [itemDetails, setItemDetails] = useState<MarketItemDetails | null>(null);
+  const [marketRank, setMarketRank] = useState(0);
   const [huntOpen, setHuntOpen] = useState(false);
   const [hunting, setHunting] = useState(false);
   const [huntDeals, setHuntDeals] = useState<HuntDeal[]>([]);
@@ -190,20 +193,26 @@ export function App() {
       .slice(0, 40);
   }, [items, query]);
 
+  const selectedIsArcane = isArcaneMarketItem(selected);
+  const rankedOrders = useMemo(
+    () => selectedIsArcane ? orders.filter((order) => (order.rank ?? 0) === marketRank) : orders,
+    [orders, selectedIsArcane, marketRank]
+  );
+
   const liveSellers = useMemo(
     () =>
-      orders
+      rankedOrders
         .filter((order) => order.visible && order.type === "sell" && isLiveStatus(order.user.status))
         .sort((a, b) => a.price - b.price),
-    [orders]
+    [rankedOrders]
   );
 
   const liveBuyers = useMemo(
     () =>
-      orders
+      rankedOrders
         .filter((order) => order.visible && order.type === "buy" && isLiveStatus(order.user.status))
         .sort((a, b) => b.price - a.price),
-    [orders]
+    [rankedOrders]
   );
 
   const signal = useMemo(() => {
@@ -215,7 +224,7 @@ export function App() {
     const p25Sell = percentile(sellPrices, 0.25);
     const spread = bestSell && bestBuy ? bestSell - bestBuy : 0;
     const suggestedBuy = Math.max(1, Math.floor((p25Sell || bestSell || medianSell) * 0.82));
-    const latestMedian = stats.length ? stats[stats.length - 1].median : 0;
+    const latestMedian = !selectedIsArcane && stats.length ? stats[stats.length - 1].median : 0;
     const suggestedSell = Math.ceil(medianSell || latestMedian || bestSell || 1);
 
     return {
@@ -228,19 +237,21 @@ export function App() {
       sellerCount: liveSellers.length,
       buyerCount: liveBuyers.length
     };
-  }, [liveSellers, liveBuyers, stats]);
+  }, [liveSellers, liveBuyers, stats, selectedIsArcane]);
 
   const opportunities = useMemo(() => {
     return rules
       .map((rule) => {
-        const matchingSeller =
-          selected?.urlName === rule.urlName ? liveSellers.find((order) => order.price <= rule.maxBuy) : undefined;
+        const matchingSeller = selected?.urlName === rule.urlName &&
+          (!selectedIsArcane || (rule.rank ?? 0) === marketRank)
+          ? liveSellers.find((order) => order.price <= rule.maxBuy)
+          : undefined;
         const expectedProfit = matchingSeller ? Math.max(0, rule.targetSell - matchingSeller.price) * rule.quantity : 0;
         const margin = matchingSeller && rule.targetSell ? expectedProfit / (matchingSeller.price * rule.quantity) : 0;
         return { rule, matchingSeller, expectedProfit, margin };
       })
       .sort((a, b) => b.expectedProfit - a.expectedProfit);
-  }, [rules, liveSellers, selected]);
+  }, [rules, liveSellers, selected, selectedIsArcane, marketRank]);
 
   const historyChart = useMemo(() => {
     return trades
@@ -267,7 +278,7 @@ export function App() {
         setDraftForm((current) => ({
           ...current,
           perTrade: 1,
-          rank: 0,
+          rank: isArcaneMarketItem(item) ? marketRank : 0,
           charges: nextDetails.maxCharges ?? 0,
           subtype: nextDetails.subtypes[0] ?? ""
         }));
@@ -295,6 +306,7 @@ export function App() {
         maxBuy,
         targetSell,
         quantity,
+        ...(itemDetails?.maxRank !== undefined ? { rank: draftForm.rank } : {}),
         createdAt: new Date().toISOString()
       },
       ...rules
@@ -311,6 +323,7 @@ export function App() {
       urlName: selected.urlName,
       price: Math.max(1, Number(draftForm.price || fallbackPrice)),
       quantity: Math.max(1, Number(draftForm.quantity || 1)),
+      ...(itemDetails?.maxRank !== undefined ? { rank: draftForm.rank } : {}),
       status,
       createdAt: new Date().toISOString()
     };
@@ -488,7 +501,7 @@ export function App() {
     setTrades(trades.map((trade) => (trade.id === id ? { ...trade, status } : trade)));
   }
 
-  function logInventorySale(item: MarketItem, quantity: number, price: number) {
+  function logInventorySale(item: MarketItem, quantity: number, price: number, rank?: number) {
     setTrades([
       {
         id: crypto.randomUUID(),
@@ -497,6 +510,7 @@ export function App() {
         urlName: item.urlName,
         price,
         quantity,
+        ...(rank !== undefined ? { rank } : {}),
         status: "posted",
         createdAt: new Date().toISOString()
       },
@@ -510,10 +524,15 @@ export function App() {
       price: side === "buy" ? signal.suggestedBuy : signal.suggestedSell,
       quantity: 1,
       perTrade: 1,
-      rank: 0,
+      rank: selectedIsArcane ? marketRank : 0,
       charges: itemDetails?.maxCharges ?? 0,
       subtype: itemDetails?.subtypes[0] ?? ""
     });
+  }
+
+  function selectArcaneRank(rank: number) {
+    setMarketRank(rank);
+    setDraftForm((current) => ({ ...current, rank }));
   }
 
   async function runHunt() {
@@ -596,7 +615,8 @@ export function App() {
   }
 
   async function copyHuntWhisper(deal: HuntDeal) {
-    const variant = [deal.rank === undefined ? "" : ` (Rank ${deal.rank})`, deal.subtype ? ` (${deal.subtype})` : ""].join("");
+    const rankLabel = deal.rank === undefined ? "" : ` (${isArcaneMarketItem(deal.item) ? "Arcane Rank" : "Rank"} ${deal.rank})`;
+    const variant = [rankLabel, deal.subtype ? ` (${deal.subtype})` : ""].join("");
     const whisper = `/w ${deal.seller} Hi! I want to buy: "${deal.item.itemName}${variant}" for ${deal.buyPrice} platinum. (warframe.market)`;
     try {
       await navigator.clipboard.writeText(whisper);
@@ -607,6 +627,7 @@ export function App() {
   }
 
   function openHuntItem(deal: HuntDeal) {
+    setMarketRank(deal.rank ?? 0);
     setSelected(deal.item);
     setDraftForm((current) => ({
       ...current,
@@ -658,7 +679,10 @@ export function App() {
             <button
               className={item.urlName === selected?.urlName ? "item-button active" : "item-button"}
               key={item.id}
-              onClick={() => setSelected(item)}
+              onClick={() => {
+                setMarketRank(0);
+                setSelected(item);
+              }}
             >
               <span>{item.itemName}</span>
               <ExternalLink size={14} />
@@ -676,7 +700,7 @@ export function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">Warframe.market live board</p>
-            <h2>{selected?.itemName ?? "Select an item"}</h2>
+            <h2>{selected ? `${selected.itemName}${selectedIsArcane ? ` - Rank ${marketRank}` : ""}` : "Select an item"}</h2>
           </div>
           <div className="top-actions">
             <button className="hunt-button" onClick={runHunt} disabled={hunting}>
@@ -749,6 +773,20 @@ export function App() {
           )}
         </section>
 
+        {selectedIsArcane && (
+          <section className="arcane-rank-strip">
+            <span>Arcane rank</span>
+            <div className="segmented arcane-rank-filter" aria-label="Arcane rank filter">
+              {[0, 1, 2, 3, 4, 5].map((rank) => (
+                <button key={rank} className={marketRank === rank ? "active" : ""} onClick={() => selectArcaneRank(rank)}>
+                  Rank {rank}
+                </button>
+              ))}
+            </div>
+            <strong>{liveSellers.length} sellers / {liveBuyers.length} buyers</strong>
+          </section>
+        )}
+
         {huntOpen && (
           <section className="hunt-panel">
             <div className="hunt-heading">
@@ -785,7 +823,7 @@ export function App() {
                       <tr key={deal.key}>
                         <td>
                           <strong>{deal.item.itemName}</strong>
-                          {(deal.rank !== undefined || deal.subtype) && <span>{deal.rank !== undefined ? `Rank ${deal.rank}` : ""}{deal.rank !== undefined && deal.subtype ? " / " : ""}{deal.subtype}</span>}
+                          {(deal.rank !== undefined || deal.subtype) && <span>{deal.rank !== undefined ? `${isArcaneMarketItem(deal.item) ? "Arcane Rank" : "Rank"} ${deal.rank}` : ""}{deal.rank !== undefined && deal.subtype ? " / " : ""}{deal.subtype}</span>}
                         </td>
                         <td>{deal.seller}</td>
                         <td>{deal.buyPrice}p</td>
@@ -885,7 +923,7 @@ export function App() {
                   <div>
                     <strong>{rule.itemName}</strong>
                     <span>
-                      &lt;= {rule.maxBuy}p / sell {rule.targetSell}p / x{rule.quantity}
+                      {rule.rank !== undefined ? `Rank ${rule.rank} / ` : ""}&lt;= {rule.maxBuy}p / sell {rule.targetSell}p / x{rule.quantity}
                     </span>
                   </div>
                   <div className={matchingSeller ? "pill hot" : "pill"}>
@@ -907,8 +945,8 @@ export function App() {
           <div className="panel chart-panel">
             <div className="panel-heading">
               <div>
-                <p className="eyebrow">90 day closed orders</p>
-                <h3>Price history</h3>
+                <p className="eyebrow">{selectedIsArcane ? "All-rank closed orders" : "90 day closed orders"}</p>
+                <h3>{selectedIsArcane ? "Price history - all ranks" : "Price history"}</h3>
               </div>
               <BarChart3 size={19} />
             </div>
@@ -939,8 +977,8 @@ export function App() {
               </div>
             </div>
             <div className="split-list">
-              <OrderColumn title="Sellers" orders={liveSellers.slice(0, 8)} accent="sell" />
-              <OrderColumn title="Buyers" orders={liveBuyers.slice(0, 8)} accent="buy" />
+              <OrderColumn title={selectedIsArcane ? `Sellers - Rank ${marketRank}` : "Sellers"} orders={liveSellers.slice(0, 8)} accent="sell" />
+              <OrderColumn title={selectedIsArcane ? `Buyers - Rank ${marketRank}` : "Buyers"} orders={liveBuyers.slice(0, 8)} accent="buy" />
             </div>
           </div>
 
@@ -997,7 +1035,11 @@ export function App() {
                 {itemDetails.maxRank !== undefined && (
                   <label>
                     Rank
-                    <input type="number" min="0" max={itemDetails.maxRank} value={draftForm.rank} onChange={(event) => setDraftForm({ ...draftForm, rank: Number(event.target.value) })} />
+                    <input type="number" min="0" max={itemDetails.maxRank} value={draftForm.rank} onChange={(event) => {
+                      const rank = Number(event.target.value);
+                      setDraftForm({ ...draftForm, rank });
+                      if (selectedIsArcane) setMarketRank(rank);
+                    }} />
                   </label>
                 )}
                 {itemDetails.maxCharges !== undefined && (
@@ -1047,7 +1089,7 @@ export function App() {
                   <div>
                     <strong>{trade.itemName}</strong>
                     <span>
-                      {trade.price}p x{trade.quantity} / {new Date(trade.createdAt).toLocaleDateString()}
+                      {trade.rank !== undefined ? `Rank ${trade.rank} / ` : ""}{trade.price}p x{trade.quantity} / {new Date(trade.createdAt).toLocaleDateString()}
                     </span>
                   </div>
                   <select value={trade.status} onChange={(event) => updateTradeStatus(trade.id, event.target.value as TradeLog["status"])}>
@@ -1164,6 +1206,10 @@ function formatPlat(value: number) {
 
 function isLiveStatus(status: string) {
   return ["online", "ingame", "in_game", "online_ingame"].includes(status.toLowerCase());
+}
+
+function isArcaneMarketItem(item?: MarketItem | null) {
+  return Boolean(item?.tags?.some((tag) => tag === "arcane" || tag === "arcane_enhancement"));
 }
 
 function shortDate(value: string) {
